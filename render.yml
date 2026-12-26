@@ -1,0 +1,113 @@
+name: Render animasi
+
+# Setiap render MP4 dijalankan di GitHub Actions (repo public).
+# Render jalan otomatis saat file di project/ berubah, atau manual lewat
+# tab Actions -> "Render animasi" -> Run workflow.
+# Hasilnya: artifact "film-mp4" berisi film.mp4 + film.json.
+
+on:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: "Frame yang dirender (all atau contoh 1-123)"
+        required: false
+        default: "all"
+      scene:
+        description: "File scene di project/three/"
+        required: false
+        default: "scene.js"
+  push:
+    branches: [main]
+    paths:
+      - "project/**"
+      - ".github/workflows/render.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Ambil repo render ini
+        uses: actions/checkout@v4
+
+      - name: Siapkan Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Siapkan Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Pasang ffmpeg dan paket Python
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install --quiet numpy pillow
+          ffmpeg -version | head -1
+          "${{ steps.chrome.outputs.chrome-path }}" --version
+
+      - name: Ambil skill Bang Animation Roblox
+        run: |
+          git clone --depth 1 https://github.com/bangtutorial/bang-animation-roblox.git skill
+
+      - name: Susun folder proyek
+        run: |
+          set -euo pipefail
+          mkdir -p build/three build/audio build/render
+          # Starter three.js dari skill (lib, player, font, contoh scene)
+          cp -r skill/assets/starter/. build/three/
+          # File proyek menimpa starter: scene.js, sNN.js, lineup.js, dll.
+          if [ -d project/three ]; then cp -r project/three/. build/three/; fi
+          # Konfigurasi di root proyek: shots.json, captions.json, sound.json, narration.txt
+          for f in project/*.json project/*.txt; do
+            [ -e "$f" ] && cp "$f" build/
+          done
+          # Audio: narration.mp3, words.json, soundtrack.wav, musik, dll.
+          if [ -d project/audio ]; then cp -r project/audio/. build/audio/; fi
+          echo "Isi build/three:"; ls build/three
+          echo "Isi build:"; ls build
+
+      - name: Buat soundtrack bila belum ada
+        run: |
+          set -euo pipefail
+          if [ -f build/sound.json ] && [ ! -f build/audio/soundtrack.wav ]; then
+            python skill/assets/scripts/soundtrack.py build/sound.json --out build/audio/soundtrack.wav
+          else
+            echo "Soundtrack sudah ada atau sound.json tidak ada, langkah dilewati."
+          fi
+
+      - name: Render MP4
+        env:
+          FRAMES: ${{ inputs.frames || 'all' }}
+          SCENE: ${{ inputs.scene || 'scene.js' }}
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          set -euo pipefail
+          # Runner GitHub tidak punya GPU: WebGL jalan di CPU (SwiftShader),
+          # encoder libx264. Lebih lambat dari GPU, tapi gratis di repo public.
+          python skill/assets/scripts/render.py build/three \
+            --scene "$SCENE" \
+            --frames "$FRAMES" \
+            --gpu off \
+            --encoder cpu \
+            --browser "$CHROME" \
+            --out build/render/film.mp4
+          ls -lh build/render/
+
+      - name: Unggah hasil render
+        uses: actions/upload-artifact@v4
+        with:
+          name: film-mp4
+          path: |
+            build/render/film.mp4
+            build/render/film.json
+          if-no-files-found: error
+          retention-days: 14
